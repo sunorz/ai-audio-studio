@@ -657,7 +657,15 @@ export default function App() {
           }),
         });
 
-        const payload = await response.json().catch(() => ({}));
+        const contentType = response.headers.get("content-type") || "";
+        const payload = contentType.includes("application/json")
+          ? await response.json().catch(() => ({}))
+          : {};
+        if (response.status === 404 || response.status === 405 || !contentType.includes("application/json")) {
+          throw new Error(
+            "当前为静态网页环境（如 GitHub Pages），未启用后端配音服务。请将合成引擎切换为「开源免Token」在浏览器内直接生成。"
+          );
+        }
         if (!response.ok || !payload.audioBase64) {
           throw new Error(payload.error || "语音合成失败，请稍后重试。");
         }
@@ -1031,7 +1039,15 @@ export default function App() {
             anchors: [],
           }),
         });
-        const payload = await response.json().catch(() => ({}));
+        const contentType = response.headers.get("content-type") || "";
+        const payload = contentType.includes("application/json")
+          ? await response.json().catch(() => ({}))
+          : {};
+        if (response.status === 404 || response.status === 405 || !contentType.includes("application/json")) {
+          throw new Error(
+            "当前为静态网页环境（如 GitHub Pages），方言试听需要后端服务；普通话音色可在「开源免Token」模式下直接试听。"
+          );
+        }
         if (!response.ok || !payload.audioBase64) {
           throw new Error(payload.error || "试听生成失败。");
         }
