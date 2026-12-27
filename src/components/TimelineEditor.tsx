@@ -11,7 +11,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import type { CharacterTrack, TimelineClip } from "../data/voiceLibrary";
+import type { CharacterTrack, TimelineClip, VideoSegment } from "../data/voiceLibrary";
 import { formatTimecode } from "../utils/audioDb";
 
 interface TimelineEditorProps {
@@ -19,7 +19,8 @@ interface TimelineEditorProps {
   clips: TimelineClip[];
   activeTrackId: string;
   selectedClipId: string | null;
-  videoName: string;
+  videoSegments: VideoSegment[];
+  activeVideoSegmentId: string | null;
   videoDuration: number;
   videoVolume: number;
   videoMuted: boolean;
@@ -37,12 +38,14 @@ interface TimelineEditorProps {
   onAddTrack: (options?: { name?: string; pitch?: number; speed?: number }) => void;
   onRenameTrack: (trackId: string, name: string) => void;
   onUpdateTrackMix: (trackId: string, patch: Partial<Pick<CharacterTrack, "volume" | "muted" | "solo">>) => void;
+  onReorderVideoSegments: (fromIndex: number, toIndex: number) => void;
   onVideoVolumeChange: (vol: number) => void;
   onToggleVideoMute: () => void;
   onToggleIncludeVideoInExport: (val: boolean) => void;
   onSelectClip: (clip: TimelineClip) => void;
   onUpdateClip: (clipId: string, patch: Partial<TimelineClip>) => void;
   onDeleteClip: (clipId: string) => void;
+  onPlayClip: (clip: TimelineClip) => void;
   onDownloadClip: (clip: TimelineClip) => void;
   onRegenerateClip: (clip: TimelineClip) => void;
   onExportMix: () => void;
@@ -101,7 +104,8 @@ export function TimelineEditor({
   clips,
   activeTrackId,
   selectedClipId,
-  videoName,
+  videoSegments,
+  activeVideoSegmentId,
   videoDuration,
   videoVolume,
   videoMuted,
@@ -119,12 +123,14 @@ export function TimelineEditor({
   onAddTrack,
   onRenameTrack,
   onUpdateTrackMix,
+  onReorderVideoSegments,
   onVideoVolumeChange,
   onToggleVideoMute,
   onToggleIncludeVideoInExport,
   onSelectClip,
   onUpdateClip,
   onDeleteClip,
+  onPlayClip,
   onDownloadClip,
   onRegenerateClip,
   onExportMix,
@@ -133,7 +139,21 @@ export function TimelineEditor({
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [editingTrackId, setEditingTrackId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState("");
+  const [dragVideoIdx, setDragVideoIdx] = useState<number | null>(null);
+  const [dragOverVideoIdx, setDragOverVideoIdx] = useState<number | null>(null);
   const rulerRef = useRef<HTMLDivElement | null>(null);
+
+  const hasVideo = videoSegments.length > 0;
+
+  const videoLayouts = useMemo(() => {
+    let cursor = 0;
+    return videoSegments.map((seg, index) => {
+      const dur = Math.max(0.2, seg.durationSec || 0);
+      const startSec = cursor;
+      cursor += dur;
+      return { seg, index, startSec, durationSec: dur };
+    });
+  }, [videoSegments]);
 
   const selectedClip = useMemo(
     () => clips.find((c) => c.id === selectedClipId) ?? null,
@@ -350,12 +370,16 @@ export function TimelineEditor({
           <div className="h-14 px-3 py-2 border-b border-[#EAECF0] dark:border-[#222C3D] flex flex-col justify-center gap-1">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-[#344054] dark:text-[#CBD5E1] truncate">
-                {videoName ? "原视频音频" : "原视频（未导入）"}
+                {hasVideo
+                  ? videoSegments.length > 1
+                    ? `原视频（${videoSegments.length}段）`
+                    : "原视频音频"
+                  : "原视频（未导入）"}
               </span>
               <button
                 type="button"
                 onClick={onToggleVideoMute}
-                disabled={!videoName}
+                disabled={!hasVideo}
                 className="text-[#667085] dark:text-[#94A3B8] hover:text-[#101828] dark:hover:text-[#F1F5F9] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                 aria-label={videoMuted ? "取消静音原视频" : "静音原视频"}
               >
@@ -368,7 +392,7 @@ export function TimelineEditor({
                 min={0}
                 max={1}
                 step={0.05}
-                disabled={!videoName}
+                disabled={!hasVideo}
                 value={videoMuted ? 0 : videoVolume}
                 onChange={(e) => onVideoVolumeChange(Number(e.target.value))}
                 className="studio-slider flex-1 h-4 disabled:opacity-40"
@@ -518,18 +542,75 @@ export function TimelineEditor({
               ))}
             </div>
 
-            {/* Video Lane */}
+            {/* Multi-Segment Video Lane (drag to reorder) */}
             <div className="h-14 border-b border-[#EAECF0] dark:border-[#222C3D] relative bg-[#F9FAFB]/60 dark:bg-[#0F1520]/60">
-              {videoDuration > 0 ? (
-                <div
-                  className="absolute top-2 bottom-2 left-0 rounded-md bg-[#E2E8F0] dark:bg-[#1E293B] border border-[#CBD5E1] dark:border-[#334155] px-2.5 flex items-center text-[11px] font-medium text-[#334155] dark:text-[#E2E8F0] truncate"
-                  style={{ width: Math.max(24, videoDuration * pxPerSec) }}
-                >
-                  {videoName} · {formatTimecode(videoDuration)}
-                </div>
+              {videoLayouts.length > 0 ? (
+                videoLayouts.map(({ seg, index, startSec, durationSec }) => {
+                  const isActiveSeg = seg.id === activeVideoSegmentId;
+                  const isDragging = dragVideoIdx === index;
+                  const isDragOver = dragOverVideoIdx === index && dragVideoIdx !== null && dragVideoIdx !== index;
+                  return (
+                    <div
+                      key={seg.id}
+                      draggable
+                      onDragStart={(e) => {
+                        setDragVideoIdx(index);
+                        e.dataTransfer.effectAllowed = "move";
+                        e.dataTransfer.setData("text/plain", `video-seg:${index}`);
+                      }}
+                      onDragOver={(e) => {
+                        if (dragVideoIdx === null) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = "move";
+                        setDragOverVideoIdx(index);
+                      }}
+                      onDragLeave={() => {
+                        setDragOverVideoIdx((curr) => (curr === index ? null : curr));
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        if (dragVideoIdx !== null && dragVideoIdx !== index) {
+                          onReorderVideoSegments(dragVideoIdx, index);
+                        }
+                        setDragVideoIdx(null);
+                        setDragOverVideoIdx(null);
+                      }}
+                      onDragEnd={() => {
+                        setDragVideoIdx(null);
+                        setDragOverVideoIdx(null);
+                      }}
+                      onClick={() => onSeek(Number(startSec.toFixed(2)))}
+                      title={`#${index + 1} ${seg.name}（${formatTimecode(durationSec)}）· 点击跳转，拖动调整顺序`}
+                      style={{
+                        left: startSec * pxPerSec,
+                        width: Math.max(36, durationSec * pxPerSec - 2),
+                        borderColor: isDragOver
+                          ? "#2563EB"
+                          : isActiveSeg
+                            ? seg.color
+                            : `${seg.color}88`,
+                        backgroundColor: `${seg.color}26`,
+                      }}
+                      className={`absolute top-2 bottom-2 rounded-md border-2 px-2 flex items-center gap-1.5 text-[11px] font-medium text-[#1E293B] dark:text-[#F1F5F9] cursor-grab active:cursor-grabbing overflow-hidden transition-opacity ${
+                        isDragging ? "opacity-45" : "opacity-100"
+                      } ${isDragOver ? "ring-2 ring-[#2563EB]/40" : ""}`}
+                    >
+                      <span
+                        className="inline-flex items-center justify-center w-4 h-4 rounded text-[10px] font-bold text-white shrink-0"
+                        style={{ backgroundColor: seg.color }}
+                      >
+                        {index + 1}
+                      </span>
+                      <span className="truncate">{seg.name}</span>
+                      <span className="font-mono text-[10px] tabular-nums text-[#475569] dark:text-[#94A3B8] shrink-0 hidden sm:inline">
+                        {formatTimecode(durationSec)}
+                      </span>
+                    </div>
+                  );
+                })
               ) : (
                 <div className="h-full flex items-center px-3 text-[11px] text-[#98A2B3] dark:text-[#475569]">
-                  导入本地视频后此处显示视频时长参考条
+                  导入一段或多段本地视频后，可在此拖动调整播放顺序
                 </div>
               )}
             </div>
@@ -725,6 +806,14 @@ export function TimelineEditor({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onPlayClip(selectedClip)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-white bg-[#1D4ED8] dark:bg-[#2563EB] hover:bg-[#1E40AF] dark:hover:bg-[#3B82F6] cursor-pointer whitespace-nowrap"
+            >
+              <Play className="w-3 h-3" />
+              试听此段
+            </button>
             <button
               type="button"
               onClick={() => onRegenerateClip(selectedClip)}

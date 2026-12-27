@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronUp,
+  GripVertical,
   Loader2,
   Shuffle,
   Sparkles,
   Trash2,
   Upload,
   Users,
+  X,
 } from "lucide-react";
 import {
   BASE_VOICES,
@@ -18,11 +20,13 @@ import {
   PERFORMANCE_CUES,
   SAMPLE_SCRIPTS,
   TRACK_COLORS,
+  VIDEO_SEGMENT_COLORS,
   type CharacterTrack,
   type InlineAnchor,
   type NonVerbalFxPreset,
   type PronunciationRule,
   type TimelineClip,
+  type VideoSegment,
   type VoiceId,
   type VoicePersonaPreset,
   type VoiceSettingsState,
@@ -30,6 +34,7 @@ import {
 import {
   base64ToWavBlob,
   deleteAudioBlob,
+  formatTimecode,
   getAudioBlob,
   loadHistoryMeta,
   saveAudioBlob,
@@ -113,16 +118,16 @@ export default function App() {
   );
   const [anchorPinyins, setAnchorPinyins] = useState<Record<string, string>>({});
 
-  // Local video preview state (100% browser-local, never uploaded)
-  const [videoUrl, setVideoUrl] = useState<string | null>(null);
-  const [videoName, setVideoName] = useState("");
-  const [videoDuration, setVideoDuration] = useState(0);
+  // Local multi-segment video preview state (100% browser-local, never uploaded)
+  const [videoSegments, setVideoSegments] = useState<VideoSegment[]>([]);
+  const [activeVideoSegmentId, setActiveVideoSegmentId] = useState<string | null>(null);
   const [videoVolume, setVideoVolume] = useState(0.25);
   const [videoMuted, setVideoMuted] = useState(false);
   const [includeVideoInExport, setIncludeVideoInExport] = useState(false);
   const [videoExpanded, setVideoExpanded] = useState(true);
   const [isDraggingVideo, setIsDraggingVideo] = useState(false);
-  const [canIncludeVideoAudio, setCanIncludeVideoAudio] = useState(false);
+  const [dragStripIdx, setDragStripIdx] = useState<number | null>(null);
+  const [dragOverStripIdx, setDragOverStripIdx] = useState<number | null>(null);
 
   // Transport & playback state
   const [isPlaying, setIsPlaying] = useState(false);
@@ -146,7 +151,11 @@ export default function App() {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const videoAudioBufferRef = useRef<AudioBuffer | null>(null);
+  const videoAudioBuffersRef = useRef<Map<string, AudioBuffer>>(new Map());
+  const videoSegmentsRef = useRef<VideoSegment[]>(videoSegments);
+  const activeVideoSegIdRef = useRef<string | null>(null);
+  const pendingVideoSeekRef = useRef<{ sec: number; play: boolean } | null>(null);
+  const isPlayingRef = useRef(false);
   const clipBuffersRef = useRef<Map<string, AudioBuffer>>(new Map());
   const clipsRef = useRef<TimelineClip[]>(clips);
   const tracksRef = useRef<CharacterTrack[]>(tracks);
@@ -162,6 +171,25 @@ export default function App() {
 
   clipsRef.current = clips;
   tracksRef.current = tracks;
+  videoSegmentsRef.current = videoSegments;
+  isPlayingRef.current = isPlaying;
+
+  const videoDuration = useMemo(
+    () => videoSegments.reduce((sum, seg) => sum + Math.max(0, seg.durationSec || 0), 0),
+    [videoSegments]
+  );
+
+  const canIncludeVideoAudio = useMemo(
+    () => videoSegments.some((seg) => seg.hasAudio),
+    [videoSegments]
+  );
+
+  const activeVideoSegment = useMemo(
+    () => videoSegments.find((s) => s.id === activeVideoSegmentId) ?? videoSegments[0] ?? null,
+    [videoSegments, activeVideoSegmentId]
+  );
+
+  const activeVideoUrl = activeVideoSegment?.url ?? null;
 
   const activeTrack = useMemo(
     () => tracks.find((t) => t.id === activeTrackId) ?? tracks[0],
@@ -215,7 +243,9 @@ export default function App() {
     return () => {
       stopTimelinePlayback();
       stopTempAudio();
-      if (videoUrl) URL.revokeObjectURL(videoUrl);
+      for (const seg of videoSegmentsRef.current) {
+        URL.revokeObjectURL(seg.url);
+      }
       for (const c of clipsRef.current) {
         URL.revokeObjectURL(c.audioUrl);
       }
@@ -234,7 +264,68 @@ export default function App() {
     const pv = v as HTMLVideoElement & { preservesPitch?: boolean; webkitPreservesPitch?: boolean };
     if ("preservesPitch" in pv) pv.preservesPitch = true;
     if ("webkitPreservesPitch" in pv) pv.webkitPreservesPitch = true;
-  }, [videoVolume, videoMuted, playbackRate, videoUrl]);
+  }, [videoVolume, videoMuted, playbackRate, activeVideoUrl]);
+
+  const resolveVideoAtTime = useCallback(
+    (segments: VideoSegment[], globalSec: number) => {
+      if (segments.length === 0) return null;
+      const target = Math.max(0, globalSec);
+      let cursor = 0;
+      for (let i = 0; i < segments.length; i++) {
+        const seg = segments[i];
+        const dur = Math.max(0, seg.durationSec || 0);
+        if (dur === 0 || target < cursor + dur || i === segments.length - 1) {
+          return {
+            segment: seg,
+            index: i,
+            startSec: cursor,
+            localTimeSec: Math.max(0, Math.min(dur > 0 ? dur : target, target - cursor)),
+          };
+        }
+        cursor += dur;
+      }
+      return null;
+    },
+    []
+  );
+
+  const syncVideoElementToTime = useCallback(
+    (globalSec: number, shouldPlay: boolean) => {
+      const segments = videoSegmentsRef.current;
+      const resolved = resolveVideoAtTime(segments, globalSec);
+      const v = videoRef.current;
+      if (!resolved) {
+        if (v && !v.paused) v.pause();
+        return;
+      }
+
+      const { segment, localTimeSec } = resolved;
+      const switching = activeVideoSegIdRef.current !== segment.id;
+
+      if (switching) {
+        activeVideoSegIdRef.current = segment.id;
+        setActiveVideoSegmentId(segment.id);
+        pendingVideoSeekRef.current = { sec: localTimeSec, play: shouldPlay };
+        return;
+      }
+
+      if (!v) return;
+      if (Math.abs((v.currentTime || 0) - localTimeSec) > 0.12) {
+        try {
+          v.currentTime = localTimeSec;
+        } catch {
+          pendingVideoSeekRef.current = { sec: localTimeSec, play: shouldPlay };
+        }
+      }
+      v.playbackRate = playbackRate;
+      if (shouldPlay) {
+        if (v.paused) v.play().catch(() => {});
+      } else if (!v.paused) {
+        v.pause();
+      }
+    },
+    [playbackRate, resolveVideoAtTime]
+  );
 
   const showNotice = useCallback((text: string) => {
     setNoticeMsg(text);
@@ -258,8 +349,9 @@ export default function App() {
       stopTimelinePlayback();
 
       const totalEnd = getTotalTimelineEnd();
-      const startAt = totalEnd > 0 && fromSec >= totalEnd - 0.05 ? 0 : Math.max(0, fromSec);
+      let startAt = totalEnd > 0 && fromSec >= totalEnd - 0.05 ? 0 : Math.max(0, fromSec);
 
+      // Create and unlock AudioContext synchronously inside the click gesture
       let ctx = audioCtxRef.current;
       if (!ctx || ctx.state === "closed") {
         const AudioCtx =
@@ -268,48 +360,85 @@ export default function App() {
         ctx = new AudioCtx();
         audioCtxRef.current = ctx;
       }
-      if (ctx.state === "suspended") {
-        await ctx.resume();
+      const resumePromise = ctx.state === "suspended" ? ctx.resume().catch(() => {}) : null;
+
+      // Lazily decode any clip whose AudioBuffer is missing from the cache
+      const allClips = clipsRef.current;
+      for (const clip of allClips) {
+        if (!clipBuffersRef.current.has(clip.id) && clip.audioBlob) {
+          try {
+            const arr = await clip.audioBlob.arrayBuffer();
+            const decoded = await ctx.decodeAudioData(arr);
+            clipBuffersRef.current.set(clip.id, decoded);
+          } catch {
+            // Skip unreadable blob
+          }
+        }
+      }
+
+      if (resumePromise) {
+        await resumePromise;
       }
 
       const currentTracks = tracksRef.current;
       const trackMap = new Map(currentTracks.map((t) => [t.id, t]));
       const hasSolo = currentTracks.some((t) => t.solo);
-      const now = ctx.currentTime + 0.02;
+
+      const audibleClips = allClips.filter((clip) => {
+        const track = trackMap.get(clip.trackId);
+        if (!track) return false;
+        const audible = hasSolo ? track.solo && !track.muted : !track.muted;
+        return audible && track.volume * clip.volume > 0.001 && clipBuffersRef.current.has(clip.id);
+      });
+
+      if (allClips.length > 0 && audibleClips.length === 0) {
+        showNotice("当前轨道已静音、音量为 0 或被独奏（S）屏蔽，取消静音后即可听到声音");
+      } else if (
+        audibleClips.length > 0 &&
+        !audibleClips.some((c) => c.startSec + Math.max(0.05, c.trimEndSec - c.trimStartSec) > startAt)
+      ) {
+        // Playhead is past all audible clips — jump cleanly to the start of the first audible clip
+        startAt = Math.min(...audibleClips.map((c) => c.startSec));
+      }
+
+      const now = ctx.currentTime + 0.03;
       const scheduledSources: AudioBufferSourceNode[] = [];
 
-      for (const clip of clipsRef.current) {
+      for (const clip of audibleClips) {
         const track = trackMap.get(clip.trackId);
         if (!track) continue;
-        const audible = hasSolo ? track.solo && !track.muted : !track.muted;
-        if (!audible) continue;
-
         const buffer = clipBuffersRef.current.get(clip.id);
         if (!buffer) continue;
 
-        const clipPlayLen = Math.max(0.05, clip.trimEndSec - clip.trimStartSec);
+        const safeTrimStart = Math.max(0, Math.min(clip.trimStartSec, Math.max(0, buffer.duration - 0.02)));
+        const safeTrimEnd = Math.max(safeTrimStart + 0.02, Math.min(clip.trimEndSec, buffer.duration));
+        const clipPlayLen = safeTrimEnd - safeTrimStart;
         const clipEnd = clip.startSec + clipPlayLen;
         if (clipEnd <= startAt) continue;
 
-        const source = ctx.createBufferSource();
-        source.buffer = buffer;
-        source.playbackRate.value = playbackRate;
+        try {
+          const source = ctx.createBufferSource();
+          source.buffer = buffer;
+          source.playbackRate.value = playbackRate;
 
-        const gain = ctx.createGain();
-        gain.gain.value = Math.max(0, Math.min(2, track.volume * clip.volume));
+          const gain = ctx.createGain();
+          gain.gain.value = Math.max(0, Math.min(2, track.volume * clip.volume));
 
-        source.connect(gain);
-        gain.connect(ctx.destination);
+          source.connect(gain);
+          gain.connect(ctx.destination);
 
-        if (clip.startSec >= startAt) {
-          const delaySec = (clip.startSec - startAt) / playbackRate;
-          source.start(now + delaySec, clip.trimStartSec, clipPlayLen);
-        } else {
-          const elapsed = startAt - clip.startSec;
-          const remain = Math.max(0.05, clipPlayLen - elapsed);
-          source.start(now, clip.trimStartSec + elapsed, remain);
+          if (clip.startSec >= startAt) {
+            const delaySec = Math.max(0, (clip.startSec - startAt) / playbackRate);
+            source.start(now + delaySec, safeTrimStart, clipPlayLen);
+          } else {
+            const elapsed = startAt - clip.startSec;
+            const remain = Math.max(0.02, clipPlayLen - elapsed);
+            source.start(now, Math.min(buffer.duration - 0.01, safeTrimStart + elapsed), remain);
+          }
+          scheduledSources.push(source);
+        } catch {
+          // Ignore single-clip scheduling errors so remaining clips still play
         }
-        scheduledSources.push(source);
       }
 
       activeSourcesRef.current = scheduledSources;
@@ -318,13 +447,14 @@ export default function App() {
       setPlayheadSec(startAt);
       setIsPlaying(true);
 
-      const v = videoRef.current;
-      if (v && videoUrl) {
-        if (startAt < (videoDuration || Number.POSITIVE_INFINITY)) {
-          v.currentTime = startAt;
-          v.playbackRate = playbackRate;
-          v.play().catch(() => {});
-        }
+      if (ctx.state !== "running") {
+        showNotice("浏览器拦截了自动发声，请再点一次播放按钮或点选片段右侧「试听此段」");
+      }
+
+      if (videoSegmentsRef.current.length > 0 && startAt < videoDuration) {
+        syncVideoElementToTime(startAt, true);
+      } else if (videoRef.current && !videoRef.current.paused) {
+        videoRef.current.pause();
       }
 
       const tick = () => {
@@ -339,11 +469,36 @@ export default function App() {
           return;
         }
         setPlayheadSec(nextPos);
+
+        // Seamless multi-segment video switching during playback
+        const segs = videoSegmentsRef.current;
+        if (segs.length > 0) {
+          const totalVidDur = segs.reduce((s, item) => s + Math.max(0, item.durationSec || 0), 0);
+          if (nextPos < totalVidDur) {
+            const resolved = resolveVideoAtTime(segs, nextPos);
+            if (resolved && activeVideoSegIdRef.current !== resolved.segment.id) {
+              activeVideoSegIdRef.current = resolved.segment.id;
+              setActiveVideoSegmentId(resolved.segment.id);
+              pendingVideoSeekRef.current = { sec: resolved.localTimeSec, play: true };
+            }
+          } else if (videoRef.current && !videoRef.current.paused) {
+            videoRef.current.pause();
+          }
+        }
+
         rafRef.current = requestAnimationFrame(tick);
       };
       rafRef.current = requestAnimationFrame(tick);
     },
-    [getTotalTimelineEnd, playbackRate, stopTempAudio, stopTimelinePlayback, videoDuration, videoUrl]
+    [
+      getTotalTimelineEnd,
+      playbackRate,
+      resolveVideoAtTime,
+      stopTempAudio,
+      stopTimelinePlayback,
+      syncVideoElementToTime,
+      videoDuration,
+    ]
   );
 
   const handleTogglePlay = useCallback(() => {
@@ -358,14 +513,14 @@ export default function App() {
     (timeSec: number) => {
       const clamped = Math.max(0, timeSec);
       setPlayheadSec(clamped);
-      if (videoRef.current && videoUrl) {
-        videoRef.current.currentTime = Math.min(clamped, videoDuration || clamped);
+      if (videoSegmentsRef.current.length > 0) {
+        syncVideoElementToTime(clamped, isPlaying);
       }
       if (isPlaying) {
         startTimelinePlayback(clamped);
       }
     },
-    [isPlaying, startTimelinePlayback, videoDuration, videoUrl]
+    [isPlaying, startTimelinePlayback, syncVideoElementToTime]
   );
 
   const handleRestart = useCallback(() => {
@@ -476,51 +631,160 @@ export default function App() {
     setAnchorPinyins(clip.anchorPinyins ?? {});
   }, []);
 
-  // Local video import (zero server upload)
-  const loadLocalVideoFile = async (file: File | undefined) => {
-    if (!file || !file.type.startsWith("video/")) return;
-    stopTimelinePlayback();
-    if (videoUrl) URL.revokeObjectURL(videoUrl);
-    const nextUrl = URL.createObjectURL(file);
-    setVideoUrl(nextUrl);
-    setVideoName(file.name);
-    setVideoDuration(0);
-    setPlayheadSec(0);
-    setVideoExpanded(true);
-    videoAudioBufferRef.current = null;
-    setCanIncludeVideoAudio(false);
-    setIncludeVideoInExport(false);
+  // Multi-segment local video import (zero server upload)
+  const probeVideoDuration = (url: string): Promise<number> =>
+    new Promise((resolve) => {
+      const probe = document.createElement("video");
+      probe.preload = "metadata";
+      probe.muted = true;
+      probe.onloadedmetadata = () => {
+        const d = Number.isFinite(probe.duration) && probe.duration > 0 ? probe.duration : 0;
+        probe.removeAttribute("src");
+        probe.load();
+        resolve(d);
+      };
+      probe.onerror = () => {
+        probe.removeAttribute("src");
+        probe.load();
+        resolve(0);
+      };
+      probe.src = url;
+    });
 
-    // Best-effort local audio decoding so user can optionally mix original video sound on export
-    try {
-      const arrayBuffer = await file.arrayBuffer();
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx();
-      try {
-        const decoded = await ctx.decodeAudioData(arrayBuffer);
-        videoAudioBufferRef.current = decoded;
-        setCanIncludeVideoAudio(true);
-      } finally {
-        await ctx.close().catch(() => {});
+  const loadLocalVideoFiles = async (fileList: FileList | File[] | null | undefined) => {
+    if (!fileList) return;
+    const files = Array.from(fileList).filter((f) => f.type.startsWith("video/"));
+    if (files.length === 0) return;
+
+    stopTimelinePlayback();
+    setVideoExpanded(true);
+
+    const baseIndex = videoSegmentsRef.current.length;
+    const newSegments: VideoSegment[] = [];
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      const id = `vid-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`;
+      const url = URL.createObjectURL(file);
+      const durationSec = await probeVideoDuration(url);
+      newSegments.push({
+        id,
+        name: file.name,
+        url,
+        durationSec,
+        hasAudio: false,
+        color: VIDEO_SEGMENT_COLORS[(baseIndex + i) % VIDEO_SEGMENT_COLORS.length],
+      });
+    }
+
+    setVideoSegments((prev) => {
+      const next = [...prev, ...newSegments];
+      if (!activeVideoSegIdRef.current && next[0]) {
+        activeVideoSegIdRef.current = next[0].id;
+        setActiveVideoSegmentId(next[0].id);
       }
-    } catch {
-      // Browser could not decode video audio stream directly; preview playback still works cleanly
-      setCanIncludeVideoAudio(false);
+      return next;
+    });
+
+    showNotice(
+      newSegments.length > 1
+        ? `已追加 ${newSegments.length} 段本地视频，可拖动卡片或轨道调整播放顺序`
+        : `已导入视频「${newSegments[0].name}」`
+    );
+
+    // Best-effort local audio decoding so user can optionally mix ordered video audio on export
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      const seg = newSegments[i];
+      try {
+        const arrayBuffer = await file.arrayBuffer();
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        const ctx = new AudioCtx();
+        try {
+          const decoded = await ctx.decodeAudioData(arrayBuffer);
+          videoAudioBuffersRef.current.set(seg.id, decoded);
+          setVideoSegments((prev) =>
+            prev.map((item) =>
+              item.id === seg.id
+                ? {
+                    ...item,
+                    hasAudio: true,
+                    durationSec: item.durationSec > 0 ? item.durationSec : decoded.duration,
+                  }
+                : item
+            )
+          );
+        } finally {
+          await ctx.close().catch(() => {});
+        }
+      } catch {
+        // Browser could not decode video audio stream directly; preview playback still works cleanly
+      }
     }
   };
 
-  const removeVideo = () => {
+  const handleReorderVideoSegments = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      if (fromIndex === toIndex) return;
+      stopTimelinePlayback();
+      setVideoSegments((prev) => {
+        if (
+          fromIndex < 0 ||
+          toIndex < 0 ||
+          fromIndex >= prev.length ||
+          toIndex >= prev.length
+        ) {
+          return prev;
+        }
+        const next = [...prev];
+        const [moved] = next.splice(fromIndex, 1);
+        next.splice(toIndex, 0, moved);
+        return next;
+      });
+      showNotice("已调整视频片段顺序，播放与导出音轨已同步更新");
+    },
+    [showNotice, stopTimelinePlayback]
+  );
+
+  const removeVideoSegment = useCallback(
+    (segId: string) => {
+      stopTimelinePlayback();
+      const target = videoSegmentsRef.current.find((s) => s.id === segId);
+      if (target) URL.revokeObjectURL(target.url);
+      videoAudioBuffersRef.current.delete(segId);
+
+      setVideoSegments((prev) => {
+        const next = prev.filter((s) => s.id !== segId);
+        if (next.length === 0) {
+          activeVideoSegIdRef.current = null;
+          setActiveVideoSegmentId(null);
+          setIncludeVideoInExport(false);
+          setPlayheadSec(0);
+        } else if (activeVideoSegIdRef.current === segId) {
+          activeVideoSegIdRef.current = next[0].id;
+          setActiveVideoSegmentId(next[0].id);
+        }
+        return next;
+      });
+    },
+    [stopTimelinePlayback]
+  );
+
+  const clearAllVideos = useCallback(() => {
     stopTimelinePlayback();
-    if (videoUrl) URL.revokeObjectURL(videoUrl);
-    setVideoUrl(null);
-    setVideoName("");
-    setVideoDuration(0);
-    videoAudioBufferRef.current = null;
-    setCanIncludeVideoAudio(false);
+    for (const seg of videoSegmentsRef.current) {
+      URL.revokeObjectURL(seg.url);
+    }
+    videoAudioBuffersRef.current.clear();
+    activeVideoSegIdRef.current = null;
+    pendingVideoSeekRef.current = null;
+    setVideoSegments([]);
+    setActiveVideoSegmentId(null);
     setIncludeVideoInExport(false);
-  };
+    setPlayheadSec(0);
+  }, [stopTimelinePlayback]);
 
   // Script editing helpers
   const insertCueAtCursor = (insertText: string) => {
@@ -953,6 +1217,35 @@ export default function App() {
     [anchorPinyins, scriptText, selectedClipId, showNotice, stopTimelinePlayback, synthesizeClipForTrack]
   );
 
+  const handlePlayClip = useCallback(
+    async (clip: TimelineClip) => {
+      stopTimelinePlayback();
+      stopTempAudio();
+      try {
+        const url = URL.createObjectURL(clip.audioBlob);
+        tempAudioUrlRef.current = url;
+        const audio = new Audio(url);
+        audio.playbackRate = playbackRate;
+        audio.volume = Math.max(0, Math.min(1, clip.volume));
+        tempAudioRef.current = audio;
+        audio.onended = () => stopTempAudio();
+        audio.onerror = () => {
+          stopTempAudio();
+          setErrorMsg("此片段音频播放失败，请尝试点击「重合成此段」。");
+        };
+        await audio.play();
+      } catch (err) {
+        stopTempAudio();
+        setErrorMsg(
+          err instanceof Error
+            ? `播放被浏览器阻止：${err.message}`
+            : "无法播放此音频片段，请重试。"
+        );
+      }
+    },
+    [playbackRate, stopTempAudio, stopTimelinePlayback]
+  );
+
   const handleDownloadClip = (clip: TimelineClip) => {
     const a = document.createElement("a");
     a.href = clip.audioUrl;
@@ -972,10 +1265,22 @@ export default function App() {
         ...c,
         buffer: clipBuffersRef.current.get(c.id) ?? null,
       }));
+      let vidCursor = 0;
+      const orderedVideoSegments = videoSegments.map((seg) => {
+        const dur = Math.max(0, seg.durationSec || 0);
+        const item = {
+          startSec: vidCursor,
+          durationSec: dur,
+          buffer: videoAudioBuffersRef.current.get(seg.id) ?? null,
+        };
+        vidCursor += dur;
+        return item;
+      });
+
       const result = await renderMixedWav({
         clips: mixClips,
         tracks,
-        videoBuffer: videoAudioBufferRef.current,
+        videoSegments: orderedVideoSegments,
         videoVolume: videoMuted ? 0 : videoVolume,
         includeVideoAudio: includeVideoInExport && canIncludeVideoAudio,
         minDurationSec: includeVideoInExport ? videoDuration : 0,
@@ -1271,17 +1576,38 @@ export default function App() {
 
         {activeTab === "studio" && (
           <div className="space-y-6">
-            {/* Row 1: Local Video Stage (pure client-side preview, never uploaded) */}
-            <section className="bg-white dark:bg-[#131A26] border border-[#E4E7EC] dark:border-[#263042] rounded-xl overflow-hidden">
+            {/* Row 1: Local Multi-Segment Video Stage (pure client-side preview, never uploaded) */}
+            <section
+              onDragOver={(e) => {
+                if (dragStripIdx !== null) return;
+                if (e.dataTransfer.types.includes("Files")) {
+                  e.preventDefault();
+                  setIsDraggingVideo(true);
+                }
+              }}
+              onDragLeave={(e) => {
+                if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+                setIsDraggingVideo(false);
+              }}
+              onDrop={(e) => {
+                if (dragStripIdx !== null) return;
+                if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                  e.preventDefault();
+                  setIsDraggingVideo(false);
+                  loadLocalVideoFiles(e.dataTransfer.files);
+                }
+              }}
+              className="bg-white dark:bg-[#131A26] border border-[#E4E7EC] dark:border-[#263042] rounded-xl overflow-hidden"
+            >
               <div className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 border-b border-[#EAECF0] dark:border-[#222C3D]">
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-[#101828] dark:text-[#F1F5F9]">
                     本地视频预览画面
                   </p>
                   <p className="text-xs text-[#667085] dark:text-[#94A3B8] mt-0.5 truncate">
-                    {videoName
-                      ? `${videoName} · 纯本地预览，视频不会上传至服务器`
-                      : "可选：导入本地视频对照画面剪辑多角色配音，视频仅在浏览器本地解码预览"}
+                    {videoSegments.length > 0
+                      ? `已导入 ${videoSegments.length} 段（总长 ${formatTimecode(videoDuration)}）· 纯本地解码播放，支持拖拽排序`
+                      : "可选：支持同时导入多段本地视频并拖拽调整顺序，视频仅在浏览器本地预览，零上传"}
                   </p>
                 </div>
 
@@ -1292,14 +1618,15 @@ export default function App() {
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-[#344054] dark:text-[#E2E8F0] border border-[#E4E7EC] dark:border-[#334155] hover:bg-[#F9FAFB] dark:hover:bg-[#1B2433] cursor-pointer whitespace-nowrap"
                   >
                     <Upload className="w-3.5 h-3.5" />
-                    {videoUrl ? "更换视频" : "导入本地视频"}
+                    {videoSegments.length > 0 ? "追加视频片段" : "导入视频（支持多选）"}
                   </button>
-                  {videoUrl && (
+                  {videoSegments.length > 0 && (
                     <button
                       type="button"
-                      onClick={removeVideo}
+                      onClick={clearAllVideos}
+                      title="清空全部视频片段"
                       className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-[#667085] dark:text-[#94A3B8] hover:text-[#B42318] dark:hover:text-[#F87171] hover:bg-[#FEF3F2] dark:hover:bg-[#7F1D1D]/30 cursor-pointer"
-                      aria-label="移除本地视频"
+                      aria-label="清空全部本地视频"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -1326,40 +1653,162 @@ export default function App() {
                 ref={fileInputRef}
                 type="file"
                 accept="video/*"
+                multiple
                 onChange={(e) => {
-                  loadLocalVideoFile(e.target.files?.[0]);
+                  loadLocalVideoFiles(e.target.files);
                   e.target.value = "";
                 }}
                 className="hidden"
               />
 
               {videoExpanded &&
-                (videoUrl ? (
-                  <div className="bg-[#0B0F19] max-h-[340px] flex items-center justify-center">
-                    <video
-                      ref={videoRef}
-                      src={videoUrl}
-                      playsInline
-                      onClick={handleTogglePlay}
-                      onLoadedMetadata={(e) => {
-                        const d = e.currentTarget.duration;
-                        if (Number.isFinite(d) && d > 0) setVideoDuration(d);
-                      }}
-                      className="max-h-[340px] w-full object-contain cursor-pointer"
-                    />
+                (activeVideoUrl ? (
+                  <div>
+                    <div className="bg-[#0B0F19] max-h-[340px] flex items-center justify-center relative">
+                      <video
+                        ref={videoRef}
+                        src={activeVideoUrl}
+                        playsInline
+                        onClick={handleTogglePlay}
+                        onLoadedMetadata={(e) => {
+                          const v = e.currentTarget;
+                          const d = v.duration;
+                          const segId = activeVideoSegIdRef.current;
+                          if (segId && Number.isFinite(d) && d > 0) {
+                            setVideoSegments((prev) =>
+                              prev.map((item) =>
+                                item.id === segId && Math.abs(item.durationSec - d) > 0.05
+                                  ? { ...item, durationSec: d }
+                                  : item
+                              )
+                            );
+                          }
+                          v.volume = videoVolume;
+                          v.muted = videoMuted;
+                          v.playbackRate = playbackRate;
+                          const pending = pendingVideoSeekRef.current;
+                          if (pending) {
+                            pendingVideoSeekRef.current = null;
+                            try {
+                              v.currentTime = Math.min(pending.sec, Number.isFinite(d) && d > 0 ? d : pending.sec);
+                            } catch {
+                              // Ignore seek failure
+                            }
+                            if (pending.play || isPlayingRef.current) {
+                              v.play().catch(() => {});
+                            }
+                          }
+                        }}
+                        className="max-h-[340px] w-full object-contain cursor-pointer"
+                      />
+                    </div>
+
+                    {/* Draggable Video Sequence Strip */}
+                    <div
+                      className={`px-4 py-3 bg-[#F9FAFB] dark:bg-[#0F1520] border-t border-[#EAECF0] dark:border-[#222C3D] transition-colors ${
+                        isDraggingVideo ? "bg-[#EFF6FF] dark:bg-[#1E3A8A]/25" : ""
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <span className="text-[11px] font-medium text-[#667085] dark:text-[#94A3B8]">
+                          视频播放顺序（拖拽卡片排序，点击切换预览，也可继续拖入新视频追加）
+                        </span>
+                        <span className="font-mono text-[11px] tabular-nums text-[#667085] dark:text-[#94A3B8] shrink-0">
+                          共 {videoSegments.length} 段 · {formatTimecode(videoDuration)}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                        {videoSegments.map((seg, index) => {
+                          const isActive = seg.id === activeVideoSegment?.id;
+                          const isDragging = dragStripIdx === index;
+                          const isDragOver =
+                            dragOverStripIdx === index &&
+                            dragStripIdx !== null &&
+                            dragStripIdx !== index;
+
+                          let segStart = 0;
+                          for (let k = 0; k < index; k++) {
+                            segStart += Math.max(0, videoSegments[k].durationSec || 0);
+                          }
+
+                          return (
+                            <div
+                              key={seg.id}
+                              draggable
+                              onDragStart={(e) => {
+                                setDragStripIdx(index);
+                                e.dataTransfer.effectAllowed = "move";
+                                e.dataTransfer.setData("text/plain", seg.id);
+                              }}
+                              onDragOver={(e) => {
+                                if (dragStripIdx === null) return;
+                                e.preventDefault();
+                                e.dataTransfer.dropEffect = "move";
+                                setDragOverStripIdx(index);
+                              }}
+                              onDragLeave={() => {
+                                setDragOverStripIdx((curr) => (curr === index ? null : curr));
+                              }}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                if (dragStripIdx !== null && dragStripIdx !== index) {
+                                  handleReorderVideoSegments(dragStripIdx, index);
+                                }
+                                setDragStripIdx(null);
+                                setDragOverStripIdx(null);
+                              }}
+                              onDragEnd={() => {
+                                setDragStripIdx(null);
+                                setDragOverStripIdx(null);
+                              }}
+                              onClick={() => handleSeek(Number(segStart.toFixed(2)))}
+                              className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border bg-white dark:bg-[#131A26] shrink-0 max-w-[230px] cursor-grab active:cursor-grabbing transition-all select-none ${
+                                isDragging ? "opacity-40 scale-[0.98]" : "opacity-100"
+                              } ${
+                                isDragOver
+                                  ? "border-[#1D4ED8] dark:border-[#60A5FA] ring-2 ring-[#1D4ED8]/25"
+                                  : isActive
+                                    ? "border-[#1D4ED8] dark:border-[#3B82F6] bg-[#EFF6FF]/60 dark:bg-[#1E3A8A]/25"
+                                    : "border-[#E4E7EC] dark:border-[#2A3447] hover:border-[#94A3B8] dark:hover:border-[#475569]"
+                              }`}
+                            >
+                              <GripVertical className="w-3.5 h-3.5 text-[#98A2B3] dark:text-[#64748B] shrink-0" />
+                              <span
+                                className="inline-flex items-center justify-center w-5 h-5 rounded text-[10px] font-bold text-white shrink-0"
+                                style={{ backgroundColor: seg.color }}
+                              >
+                                {index + 1}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-medium text-[#101828] dark:text-[#F1F5F9] truncate">
+                                  {seg.name}
+                                </p>
+                                <p className="font-mono text-[10px] tabular-nums text-[#667085] dark:text-[#94A3B8]">
+                                  {formatTimecode(seg.durationSec)}
+                                  {seg.hasAudio ? "" : " · 无音轨"}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  removeVideoSegment(seg.id);
+                                }}
+                                title="移除此段视频"
+                                aria-label={`移除 ${seg.name}`}
+                                className="inline-flex items-center justify-center w-5 h-5 rounded text-[#98A2B3] hover:text-[#B42318] dark:hover:text-[#F87171] hover:bg-[#FEF3F2] dark:hover:bg-[#7F1D1D]/30 shrink-0 cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
                 ) : (
                   <div
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setIsDraggingVideo(true);
-                    }}
-                    onDragLeave={() => setIsDraggingVideo(false)}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      setIsDraggingVideo(false);
-                      loadLocalVideoFile(e.dataTransfer.files?.[0]);
-                    }}
                     onClick={() => fileInputRef.current?.click()}
                     className={`m-4 border border-dashed rounded-xl py-8 px-4 text-center cursor-pointer transition-colors ${
                       isDraggingVideo
@@ -1368,7 +1817,7 @@ export default function App() {
                     }`}
                   >
                     <p className="text-xs font-medium text-[#344054] dark:text-[#CBD5E1]">
-                      点击选择或拖入 MP4 / WebM / MOV 本地视频（仅本地预览，零上传）
+                      点击多选或同时拖入多段 MP4 / WebM / MOV 本地视频（支持拖拽排序，零上传）
                     </p>
                   </div>
                 ))}
@@ -1380,7 +1829,8 @@ export default function App() {
               clips={clips}
               activeTrackId={activeTrackId}
               selectedClipId={selectedClipId}
-              videoName={videoName}
+              videoSegments={videoSegments}
+              activeVideoSegmentId={activeVideoSegment?.id ?? null}
               videoDuration={videoDuration}
               videoVolume={videoVolume}
               videoMuted={videoMuted}
@@ -1400,6 +1850,7 @@ export default function App() {
               onAddTrack={handleAddTrack}
               onRenameTrack={handleRenameTrack}
               onUpdateTrackMix={handleUpdateTrackMix}
+              onReorderVideoSegments={handleReorderVideoSegments}
               onVideoVolumeChange={(vol) => {
                 setVideoMuted(false);
                 setVideoVolume(vol);
@@ -1409,6 +1860,7 @@ export default function App() {
               onSelectClip={handleSelectClip}
               onUpdateClip={handleUpdateClip}
               onDeleteClip={handleDeleteClip}
+              onPlayClip={handlePlayClip}
               onDownloadClip={handleDownloadClip}
               onRegenerateClip={handleRegenerateClip}
               onExportMix={handleExportMix}

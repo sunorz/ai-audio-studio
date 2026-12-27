@@ -103,10 +103,17 @@ export function audioBufferToWavBlob(buffer: AudioBuffer): Blob {
   return new Blob([out], { type: "audio/wav" });
 }
 
+export interface MixableVideoSegment {
+  startSec: number;
+  durationSec: number;
+  buffer: AudioBuffer | null;
+}
+
 export async function renderMixedWav(options: {
   clips: MixableClip[];
   tracks: MixableTrack[];
   videoBuffer?: AudioBuffer | null;
+  videoSegments?: MixableVideoSegment[];
   videoVolume?: number;
   includeVideoAudio?: boolean;
   minDurationSec?: number;
@@ -115,6 +122,7 @@ export async function renderMixedWav(options: {
     clips,
     tracks,
     videoBuffer = null,
+    videoSegments = [],
     videoVolume = 0.25,
     includeVideoAudio = false,
     minDurationSec = 0,
@@ -131,34 +139,68 @@ export async function renderMixedWav(options: {
     return !track.muted;
   });
 
+  const playableVideoSegments = videoSegments.filter((seg) => Boolean(seg.buffer));
+
   let totalDuration = minDurationSec;
   for (const clip of activeClips) {
     const playLen = Math.max(0.05, clip.trimEndSec - clip.trimStartSec);
     totalDuration = Math.max(totalDuration, clip.startSec + playLen);
   }
-  if (includeVideoAudio && videoBuffer) {
-    totalDuration = Math.max(totalDuration, videoBuffer.duration);
+  if (includeVideoAudio) {
+    if (playableVideoSegments.length > 0) {
+      for (const seg of playableVideoSegments) {
+        const segDur = seg.durationSec > 0 ? seg.durationSec : seg.buffer?.duration ?? 0;
+        totalDuration = Math.max(totalDuration, seg.startSec + segDur);
+      }
+    } else if (videoBuffer) {
+      totalDuration = Math.max(totalDuration, videoBuffer.duration);
+    }
   }
   if (totalDuration <= 0) {
     throw new Error("当前时间轴上没有可导出的音频片段。");
   }
 
   const sampleRate = 24000;
-  const channels = includeVideoAudio && videoBuffer && videoBuffer.numberOfChannels > 1 ? 2 : 1;
+  const hasStereoVideo =
+    includeVideoAudio &&
+    (playableVideoSegments.some((s) => (s.buffer?.numberOfChannels ?? 1) > 1) ||
+      (videoBuffer?.numberOfChannels ?? 1) > 1);
+  const channels = hasStereoVideo ? 2 : 1;
   const totalFrames = Math.ceil(totalDuration * sampleRate);
   const offline = new OfflineAudioContext(channels, totalFrames, sampleRate);
 
-  if (includeVideoAudio && videoBuffer && videoVolume > 0) {
-    const src = offline.createBufferSource();
-    src.buffer = videoBuffer;
-    const gain = offline.createGain();
-    gain.gain.value = videoVolume;
-    src.connect(gain);
-    gain.connect(offline.destination);
-    src.start(0);
-  }
-
   const fadeSec = 0.01;
+  if (includeVideoAudio && videoVolume > 0) {
+    if (playableVideoSegments.length > 0) {
+      for (const seg of playableVideoSegments) {
+        if (!seg.buffer) continue;
+        const safeStart = Math.max(0, seg.startSec);
+        const playLen = Math.max(
+          0.05,
+          seg.durationSec > 0 ? Math.min(seg.durationSec, seg.buffer.duration) : seg.buffer.duration
+        );
+        const src = offline.createBufferSource();
+        src.buffer = seg.buffer;
+        const gain = offline.createGain();
+        const segFade = Math.min(fadeSec, playLen / 4);
+        gain.gain.setValueAtTime(0, safeStart);
+        gain.gain.linearRampToValueAtTime(videoVolume, safeStart + segFade);
+        gain.gain.setValueAtTime(videoVolume, Math.max(safeStart, safeStart + playLen - segFade));
+        gain.gain.linearRampToValueAtTime(0, safeStart + playLen);
+        src.connect(gain);
+        gain.connect(offline.destination);
+        src.start(safeStart, 0, playLen);
+      }
+    } else if (videoBuffer) {
+      const src = offline.createBufferSource();
+      src.buffer = videoBuffer;
+      const gain = offline.createGain();
+      gain.gain.value = videoVolume;
+      src.connect(gain);
+      gain.connect(offline.destination);
+      src.start(0);
+    }
+  }
   for (const clip of activeClips) {
     const track = trackMap.get(clip.trackId);
     if (!track || !clip.buffer) continue;

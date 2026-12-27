@@ -77,6 +77,24 @@ export const TRACK_COLORS = [
   "#334155", // Slate
 ];
 
+export interface VideoSegment {
+  id: string;
+  name: string;
+  url: string;
+  durationSec: number;
+  hasAudio: boolean;
+  color: string;
+}
+
+export const VIDEO_SEGMENT_COLORS = [
+  "#475569", // Slate
+  "#3B82F6", // Blue
+  "#0D9488", // Teal
+  "#6366F1", // Indigo
+  "#D97706", // Amber
+  "#64748B", // Cool Slate
+];
+
 export interface VoicePersonaPreset {
   id: string;
   name: string;

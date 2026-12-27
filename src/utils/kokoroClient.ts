@@ -40,6 +40,7 @@ interface LoadedEngine {
     ) => Promise<{ audio: Float32Array; sampling_rate: number }>;
   };
   device: "webgpu" | "wasm";
+  dtype: "fp16" | "fp32";
 }
 
 type SpeechSegment =
@@ -209,12 +210,31 @@ function encodeMonoWavBlob(samples: Float32Array, sampleRate: number): Blob {
 
   let offset = 44;
   for (let i = 0; i < numSamples; i++) {
-    const s = clamp(samples[i], -1, 1);
+    const raw = samples[i];
+    const s = Number.isFinite(raw) ? clamp(raw, -1, 1) : 0;
     view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
     offset += 2;
   }
 
   return new Blob([buffer], { type: "audio/wav" });
+}
+
+function inspectAndSanitizePcm(samples: Float32Array): { pcm: Float32Array; peak: number; hadInvalid: boolean } {
+  let peak = 0;
+  let hadInvalid = false;
+  let out: Float32Array | null = null;
+  for (let i = 0; i < samples.length; i++) {
+    const v = samples[i];
+    if (!Number.isFinite(v)) {
+      hadInvalid = true;
+      if (!out) out = new Float32Array(samples);
+      out[i] = 0;
+    } else {
+      const abs = Math.abs(v);
+      if (abs > peak) peak = abs;
+    }
+  }
+  return { pcm: out ?? samples, peak, hadInvalid };
 }
 
 async function detectWebGPUAvailable(): Promise<boolean> {
@@ -229,11 +249,14 @@ async function detectWebGPUAvailable(): Promise<boolean> {
   }
 }
 
-async function loadKokoroEngine(onStatus?: (message: string) => void): Promise<LoadedEngine> {
-  if (cachedEngine) return cachedEngine;
-  if (loadingPromise) return loadingPromise;
+async function loadKokoroEngine(
+  onStatus?: (message: string) => void,
+  forceWasmFp32 = false
+): Promise<LoadedEngine> {
+  if (!forceWasmFp32 && cachedEngine) return cachedEngine;
+  if (!forceWasmFp32 && loadingPromise) return loadingPromise;
 
-  loadingPromise = (async (): Promise<LoadedEngine> => {
+  const runner = (async (): Promise<LoadedEngine> => {
     onStatus?.("正在初始化浏览器端开源语音引擎…");
     const mod = await import("@uzen/kokoro-js");
     const { KokoroTTS, env } = mod;
@@ -289,17 +312,18 @@ async function loadKokoroEngine(onStatus?: (message: string) => void): Promise<L
       }
     };
 
-    const hasWebGPU = await detectWebGPUAvailable();
-    const candidates: Array<{ device: "webgpu" | "wasm"; dtype: "fp16" | "fp32" }> = hasWebGPU
-      ? [
-          { device: "webgpu", dtype: "fp16" },
-          { device: "wasm", dtype: "fp16" },
-          { device: "wasm", dtype: "fp32" },
-        ]
-      : [
-          { device: "wasm", dtype: "fp16" },
-          { device: "wasm", dtype: "fp32" },
-        ];
+    const hasWebGPU = forceWasmFp32 ? false : await detectWebGPUAvailable();
+    const candidates: Array<{ device: "webgpu" | "wasm"; dtype: "fp16" | "fp32" }> = forceWasmFp32
+      ? [{ device: "wasm", dtype: "fp32" }]
+      : hasWebGPU
+        ? [
+            { device: "webgpu", dtype: "fp16" },
+            { device: "wasm", dtype: "fp32" },
+          ]
+        : [
+            { device: "wasm", dtype: "fp32" },
+            { device: "wasm", dtype: "fp16" },
+          ];
 
     let lastError: unknown = null;
     for (const candidate of candidates) {
@@ -307,7 +331,9 @@ async function loadKokoroEngine(onStatus?: (message: string) => void): Promise<L
         onStatus?.(
           candidate.device === "webgpu"
             ? "首次使用正在从 Hugging Face 在线加载 Kokoro 中文模型（WebGPU 加速 · 零 Token）…"
-            : "首次使用正在从 Hugging Face 在线加载 Kokoro 中文模型（浏览器 WASM · 零 Token）…"
+            : candidate.dtype === "fp32"
+              ? "正在加载 Kokoro 中文模型高兼容版（浏览器 WASM FP32 · 零 Token）…"
+              : "首次使用正在从 Hugging Face 在线加载 Kokoro 中文模型（浏览器 WASM · 零 Token）…"
         );
         const tts = await KokoroTTS.from_pretrained(KOKORO_MODEL_ID, {
           dtype: candidate.dtype,
@@ -318,6 +344,7 @@ async function loadKokoroEngine(onStatus?: (message: string) => void): Promise<L
         const loaded: LoadedEngine = {
           tts: tts as unknown as LoadedEngine["tts"],
           device: candidate.device,
+          dtype: candidate.dtype,
         };
         cachedEngine = loaded;
         return loaded;
@@ -334,11 +361,14 @@ async function loadKokoroEngine(onStatus?: (message: string) => void): Promise<L
       }）`
     );
   })().catch((err) => {
-    loadingPromise = null;
+    if (!forceWasmFp32) loadingPromise = null;
     throw err;
   });
 
-  return loadingPromise;
+  if (!forceWasmFp32) {
+    loadingPromise = runner;
+  }
+  return runner;
 }
 
 export function isKokoroModelReady(): boolean {
@@ -355,7 +385,7 @@ async function runKokoroSynthesis(req: KokoroSynthesisRequest): Promise<KokoroSy
     );
   }
 
-  const engine = await loadKokoroEngine(req.onStatus);
+  let engine = await loadKokoroEngine(req.onStatus);
   const kokoroVoice = KOKORO_VOICE_MAP[req.voice] ?? "zm_009";
   const clampedPitch = clamp(Math.round(req.pitch || 0), -6, 6);
   const pitchFactor = Math.pow(2, clampedPitch / 12);
@@ -363,36 +393,61 @@ async function runKokoroSynthesis(req: KokoroSynthesisRequest): Promise<KokoroSy
   // Compensate speaking speed so pitch resampling shifts tone while keeping duration natural
   const genSpeed = clamp(targetSpeed / pitchFactor, 0.55, 1.85);
 
-  const chunks: Float32Array[] = [];
-  let sampleRate = 24000;
-  let generatedIndex = 0;
+  const synthesizePass = async (activeEngine: LoadedEngine) => {
+    const chunks: Float32Array[] = [];
+    let sampleRate = 24000;
+    let generatedIndex = 0;
+    let maxPeak = 0;
+    let sawInvalid = false;
 
-  for (const seg of segments) {
-    if (seg.type === "pause") {
-      chunks.push(new Float32Array(Math.max(1, Math.round(sampleRate * seg.sec))));
-      continue;
+    for (const seg of segments) {
+      if (seg.type === "pause") {
+        chunks.push(new Float32Array(Math.max(1, Math.round(sampleRate * seg.sec))));
+        continue;
+      }
+
+      generatedIndex++;
+      req.onStatus?.(
+        speechCount > 1
+          ? `开源引擎本地合成中（${generatedIndex}/${speechCount} 段 · 零 Token）…`
+          : "开源引擎本地合成中（零 Token · 浏览器运行）…"
+      );
+
+      const raw = await activeEngine.tts.generate(seg.text, {
+        voice: kokoroVoice,
+        speed: genSpeed,
+      });
+      sampleRate = raw.sampling_rate || 24000;
+      const rawPcm = raw.audio instanceof Float32Array ? raw.audio : new Float32Array(raw.audio);
+      const checked = inspectAndSanitizePcm(rawPcm);
+      if (checked.peak > maxPeak) maxPeak = checked.peak;
+      if (checked.hadInvalid) sawInvalid = true;
+      const pitched = clampedPitch !== 0 ? resamplePitch(checked.pcm, pitchFactor) : checked.pcm;
+      chunks.push(applyEdgeFade(pitched, sampleRate, 8));
     }
 
-    generatedIndex++;
-    req.onStatus?.(
-      speechCount > 1
-        ? `开源引擎本地合成中（${generatedIndex}/${speechCount} 段 · 零 Token）…`
-        : "开源引擎本地合成中（零 Token · 浏览器运行）…"
-    );
+    return { merged: concatFloat32(chunks), sampleRate, maxPeak, sawInvalid };
+  };
 
-    const raw = await engine.tts.generate(seg.text, {
-      voice: kokoroVoice,
-      speed: genSpeed,
-    });
-    sampleRate = raw.sampling_rate || 24000;
-    const pcm = raw.audio instanceof Float32Array ? raw.audio : new Float32Array(raw.audio);
-    const pitched = clampedPitch !== 0 ? resamplePitch(pcm, pitchFactor) : pcm;
-    chunks.push(applyEdgeFade(pitched, sampleRate, 8));
+  let pass = await synthesizePass(engine);
+
+  // Some WebGPU/WASM fp16 backends output NaN or all-zero silence; auto-retry cleanly with WASM fp32
+  if ((pass.maxPeak < 0.001 || pass.sawInvalid) && engine.dtype === "fp16") {
+    req.onStatus?.("检测到当前显卡半精度模式输出异常静音，正在自动切换高兼容 FP32 模式重合成…");
+    cachedEngine = null;
+    loadingPromise = null;
+    engine = await loadKokoroEngine(req.onStatus, true);
+    pass = await synthesizePass(engine);
   }
 
-  const merged = concatFloat32(chunks);
-  const blob = encodeMonoWavBlob(merged, sampleRate);
-  const durationSec = merged.length / sampleRate;
+  if (pass.maxPeak < 0.0005) {
+    throw new Error(
+      "开源模型本次未输出有效声音波形，请重新点击生成，或尝试切换为「拟真声效」引擎。"
+    );
+  }
+
+  const blob = encodeMonoWavBlob(pass.merged, pass.sampleRate);
+  const durationSec = pass.merged.length / pass.sampleRate;
 
   return {
     blob,
