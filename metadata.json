@@ -1,0 +1,6 @@
+{
+  "name": "空白网站",
+  "description": "一个干净的空白网页起点，随时准备开始构建内容。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
