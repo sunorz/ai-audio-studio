@@ -3,6 +3,7 @@ import { Loader2, Play, Square } from "lucide-react";
 import { VOICE_PERSONAS, type VoicePersonaPreset } from "../data/voiceLibrary";
 
 interface VoiceLibraryViewProps {
+  backendAvailable: boolean;
   onSelectPersona: (persona: VoicePersonaPreset) => void;
   previewingId: string | null;
   playingPreviewId: string | null;
@@ -18,6 +19,7 @@ const CATEGORY_TABS = [
 const GENDER_TABS = ["全部", "女声", "男声", "中性"] as const;
 
 export function VoiceLibraryView({
+  backendAvailable,
   onSelectPersona,
   previewingId,
   playingPreviewId,
@@ -27,7 +29,9 @@ export function VoiceLibraryView({
   const [genderFilter, setGenderFilter] = useState<(typeof GENDER_TABS)[number]>("全部");
 
   const filtered = VOICE_PERSONAS.filter((item) => {
-    const matchCategory = category === "all" || item.category === category;
+    const matchCategory = backendAvailable
+      ? category === "all" || item.category === category
+      : item.category === "zh";
     const matchGender = genderFilter === "全部" || item.genderLabel === genderFilter;
     return matchCategory && matchGender;
   });
@@ -37,30 +41,34 @@ export function VoiceLibraryView({
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-5 border-b border-[#E4E7EC] dark:border-[#263042]">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-[#101828] dark:text-[#F1F5F9]">
-            预设音色与方言库
+            {backendAvailable ? "预设音色与方言库" : "预设音色库"}
           </h1>
           <p className="text-sm text-[#475467] dark:text-[#94A3B8] mt-1">
-            涵盖不同年龄与性别、多地方言口音及自然气口配置，点击试听或一键应用到当前角色。
+            {backendAvailable
+              ? "标准普通话支持零 Token 浏览器直出，方言特色音色通过后端拟真引擎驱动，点击试听或应用到当前角色。"
+              : "基于浏览器在线运行的开源 Kokoro 中文模型，全部音色零 Token 本地合成，点击即可试听或应用到当前角色。"}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-1 p-1 bg-[#EAECF0]/80 dark:bg-[#1B2433] rounded-lg">
-            {CATEGORY_TABS.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setCategory(tab.id)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  category === tab.id
-                    ? "bg-white dark:bg-[#0F172A] text-[#101828] dark:text-[#F1F5F9] shadow-xs"
-                    : "text-[#667085] dark:text-[#94A3B8] hover:text-[#101828] dark:hover:text-[#F1F5F9]"
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+          {backendAvailable && (
+            <div className="flex items-center gap-1 p-1 bg-[#EAECF0]/80 dark:bg-[#1B2433] rounded-lg">
+              {CATEGORY_TABS.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setCategory(tab.id)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    category === tab.id
+                      ? "bg-white dark:bg-[#0F172A] text-[#101828] dark:text-[#F1F5F9] shadow-xs"
+                      : "text-[#667085] dark:text-[#94A3B8] hover:text-[#101828] dark:hover:text-[#F1F5F9]"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          )}
 
           <div className="flex items-center gap-1 p-1 bg-[#EAECF0]/80 dark:bg-[#1B2433] rounded-lg">
             {GENDER_TABS.map((g) => (

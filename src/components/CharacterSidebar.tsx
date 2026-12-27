@@ -16,6 +16,7 @@ import {
 interface CharacterSidebarProps {
   tracks: CharacterTrack[];
   activeTrackId: string;
+  backendAvailable: boolean;
   onSelectTrack: (id: string) => void;
   onAddTrack: (options?: { name?: string; pitch?: number; speed?: number }) => void;
   onRenameTrack: (id: string, name: string) => void;
@@ -26,6 +27,7 @@ interface CharacterSidebarProps {
 export function CharacterSidebar({
   tracks,
   activeTrackId,
+  backendAvailable,
   onSelectTrack,
   onAddTrack,
   onRenameTrack,
@@ -41,7 +43,7 @@ export function CharacterSidebar({
   if (!activeTrack) return null;
 
   const settings = activeTrack.settings;
-  const isKokoro = settings.model === "kokoro-zh";
+  const isKokoro = !backendAvailable || settings.model === "kokoro-zh";
   const zhDialects = DIALECT_OPTIONS.filter((d) => d.group === "zh");
 
   const patch = (next: Partial<VoiceSettingsState>) => {
@@ -213,50 +215,58 @@ export function CharacterSidebar({
       </div>
 
       {/* Engine */}
-      <div className="space-y-2.5 pb-4 border-b border-[#EAECF0] dark:border-[#222C3D]">
+      <div className="space-y-2 pb-4 border-b border-[#EAECF0] dark:border-[#222C3D]">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-[#344054] dark:text-[#E2E8F0] whitespace-nowrap">
             合成引擎
           </span>
-          <div className="flex items-center gap-0.5 p-0.5 bg-[#F2F4F7] dark:bg-[#1B2433] rounded-lg">
-            <button
-              type="button"
-              onClick={() => patch({ model: "kokoro-zh" })}
-              className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                isKokoro
-                  ? "bg-white dark:bg-[#0F172A] text-[#047857] dark:text-[#34D399] shadow-xs"
-                  : "text-[#667085] dark:text-[#94A3B8] hover:text-[#101828] dark:hover:text-[#F1F5F9]"
-              }`}
-            >
-              开源免Token
-            </button>
-            <button
-              type="button"
-              onClick={() => patch({ model: "gemini-3.8-flash-tts" })}
-              className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                settings.model === "gemini-3.8-flash-tts"
-                  ? "bg-white dark:bg-[#0F172A] text-[#101828] dark:text-[#F1F5F9] shadow-xs"
-                  : "text-[#667085] dark:text-[#94A3B8] hover:text-[#101828] dark:hover:text-[#F1F5F9]"
-              }`}
-            >
-              拟真声效
-            </button>
-            <button
-              type="button"
-              onClick={() => patch({ model: "gemini-3.8-flash-lite-tts" })}
-              className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                settings.model === "gemini-3.8-flash-lite-tts"
-                  ? "bg-white dark:bg-[#0F172A] text-[#101828] dark:text-[#F1F5F9] shadow-xs"
-                  : "text-[#667085] dark:text-[#94A3B8] hover:text-[#101828] dark:hover:text-[#F1F5F9]"
-              }`}
-            >
-              极速
-            </button>
-          </div>
+          {backendAvailable ? (
+            <div className="flex items-center gap-0.5 p-0.5 bg-[#F2F4F7] dark:bg-[#1B2433] rounded-lg">
+              <button
+                type="button"
+                onClick={() => patch({ model: "kokoro-zh" })}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isKokoro
+                    ? "bg-white dark:bg-[#0F172A] text-[#047857] dark:text-[#34D399] shadow-xs"
+                    : "text-[#667085] dark:text-[#94A3B8] hover:text-[#101828] dark:hover:text-[#F1F5F9]"
+                }`}
+              >
+                开源免Token
+              </button>
+              <button
+                type="button"
+                onClick={() => patch({ model: "gemini-3.8-flash-tts" })}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  settings.model === "gemini-3.8-flash-tts"
+                    ? "bg-white dark:bg-[#0F172A] text-[#101828] dark:text-[#F1F5F9] shadow-xs"
+                    : "text-[#667085] dark:text-[#94A3B8] hover:text-[#101828] dark:hover:text-[#F1F5F9]"
+                }`}
+              >
+                拟真声效
+              </button>
+              <button
+                type="button"
+                onClick={() => patch({ model: "gemini-3.8-flash-lite-tts" })}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  settings.model === "gemini-3.8-flash-lite-tts"
+                    ? "bg-white dark:bg-[#0F172A] text-[#101828] dark:text-[#F1F5F9] shadow-xs"
+                    : "text-[#667085] dark:text-[#94A3B8] hover:text-[#101828] dark:hover:text-[#F1F5F9]"
+                }`}
+              >
+                极速
+              </button>
+            </div>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium text-[#047857] dark:text-[#34D399] bg-[#ECFDF5] dark:bg-[#064E3B]/35 border border-[#A7F3D0] dark:border-[#065F46]/60 whitespace-nowrap shrink-0">
+              开源免Token · 浏览器直载
+            </span>
+          )}
         </div>
         {isKokoro && (
           <p className="text-[11px] leading-relaxed text-[#475467] dark:text-[#94A3B8] bg-[#ECFDF5]/80 dark:bg-[#064E3B]/25 border border-[#A7F3D0]/80 dark:border-[#065F46]/60 rounded-lg px-2.5 py-1.5">
-            浏览器在线直载 Kokoro 中文模型（不下载到服务器、零 Token）。支持中英混读、语速、音调与停顿；方言、咳嗽、喘气、悄悄话请切换「拟真声效」。
+            {backendAvailable
+              ? "浏览器在线加载 Kokoro 中文模型（零 Token）。支持中英混读、语速、音调与停顿；方言、咳嗽、喘气、悄悄话可切换「拟真声效」。"
+              : "浏览器在线加载开源 Kokoro 中文模型，不经过后端、零 Token。支持中英混读、语速、音调与停顿留白。"}
           </p>
         )}
       </div>
@@ -293,47 +303,92 @@ export function CharacterSidebar({
         </div>
       </div>
 
-      {/* Gender, Age, Dialect, Style */}
-      <div
-        className={`space-y-3 pb-5 border-b border-[#EAECF0] dark:border-[#222C3D] transition-opacity ${
-          isKokoro ? "opacity-55" : ""
-        }`}
-      >
-        <div className="grid grid-cols-2 gap-3">
+      {/* Gender, Age, Dialect, Style (available when backend TTS is connected) */}
+      {backendAvailable && (
+        <div
+          className={`space-y-3 pb-5 border-b border-[#EAECF0] dark:border-[#222C3D] transition-opacity ${
+            isKokoro ? "opacity-55" : ""
+          }`}
+        >
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label
+                htmlFor="char-gender"
+                className="block text-xs font-semibold text-[#344054] dark:text-[#E2E8F0] mb-1"
+              >
+                性别倾向
+              </label>
+              <select
+                id="char-gender"
+                value={settings.gender}
+                onChange={(e) => patch({ gender: e.target.value })}
+                className="w-full px-2.5 py-2 text-xs rounded-lg border border-[#D0D5DD] dark:border-[#334155] bg-white dark:bg-[#0F172A] text-[#101828] dark:text-[#F1F5F9] focus:outline-none focus:border-[#1D4ED8] dark:focus:border-[#60A5FA]"
+              >
+                {GENDER_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label
+                htmlFor="char-age"
+                className="block text-xs font-semibold text-[#344054] dark:text-[#E2E8F0] mb-1"
+              >
+                年龄阶段
+              </label>
+              <select
+                id="char-age"
+                value={settings.age}
+                onChange={(e) => patch({ age: e.target.value })}
+                className="w-full px-2.5 py-2 text-xs rounded-lg border border-[#D0D5DD] dark:border-[#334155] bg-white dark:bg-[#0F172A] text-[#101828] dark:text-[#F1F5F9] focus:outline-none focus:border-[#1D4ED8] dark:focus:border-[#60A5FA]"
+              >
+                {AGE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
           <div>
             <label
-              htmlFor="char-gender"
+              htmlFor="char-dialect"
               className="block text-xs font-semibold text-[#344054] dark:text-[#E2E8F0] mb-1"
             >
-              性别倾向
+              方言与口音
             </label>
             <select
-              id="char-gender"
-              value={settings.gender}
-              onChange={(e) => patch({ gender: e.target.value })}
+              id="char-dialect"
+              value={settings.dialect}
+              onChange={(e) => patch({ dialect: e.target.value })}
               className="w-full px-2.5 py-2 text-xs rounded-lg border border-[#D0D5DD] dark:border-[#334155] bg-white dark:bg-[#0F172A] text-[#101828] dark:text-[#F1F5F9] focus:outline-none focus:border-[#1D4ED8] dark:focus:border-[#60A5FA]"
             >
-              {GENDER_OPTIONS.map((opt) => (
+              <option value="">无特定方言 / 标准默认</option>
+              {zhDialects.map((opt) => (
                 <option key={opt.value} value={opt.value}>
                   {opt.label}
                 </option>
               ))}
             </select>
           </div>
+
           <div>
             <label
-              htmlFor="char-age"
+              htmlFor="char-style"
               className="block text-xs font-semibold text-[#344054] dark:text-[#E2E8F0] mb-1"
             >
-              年龄阶段
+              情绪与表达风格
             </label>
             <select
-              id="char-age"
-              value={settings.age}
-              onChange={(e) => patch({ age: e.target.value })}
+              id="char-style"
+              value={settings.stylePreset}
+              onChange={(e) => patch({ stylePreset: e.target.value })}
               className="w-full px-2.5 py-2 text-xs rounded-lg border border-[#D0D5DD] dark:border-[#334155] bg-white dark:bg-[#0F172A] text-[#101828] dark:text-[#F1F5F9] focus:outline-none focus:border-[#1D4ED8] dark:focus:border-[#60A5FA]"
             >
-              {AGE_OPTIONS.map((opt) => (
+              {STYLE_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
                   {opt.label}
                 </option>
@@ -341,53 +396,10 @@ export function CharacterSidebar({
             </select>
           </div>
         </div>
+      )}
 
-        <div>
-          <label
-            htmlFor="char-dialect"
-            className="block text-xs font-semibold text-[#344054] dark:text-[#E2E8F0] mb-1"
-          >
-            方言与口音
-          </label>
-          <select
-            id="char-dialect"
-            value={settings.dialect}
-            onChange={(e) => patch({ dialect: e.target.value })}
-            className="w-full px-2.5 py-2 text-xs rounded-lg border border-[#D0D5DD] dark:border-[#334155] bg-white dark:bg-[#0F172A] text-[#101828] dark:text-[#F1F5F9] focus:outline-none focus:border-[#1D4ED8] dark:focus:border-[#60A5FA]"
-          >
-            <option value="">无特定方言 / 标准默认</option>
-            {zhDialects.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div>
-          <label
-            htmlFor="char-style"
-            className="block text-xs font-semibold text-[#344054] dark:text-[#E2E8F0] mb-1"
-          >
-            情绪与表达风格
-          </label>
-          <select
-            id="char-style"
-            value={settings.stylePreset}
-            onChange={(e) => patch({ stylePreset: e.target.value })}
-            className="w-full px-2.5 py-2 text-xs rounded-lg border border-[#D0D5DD] dark:border-[#334155] bg-white dark:bg-[#0F172A] text-[#101828] dark:text-[#F1F5F9] focus:outline-none focus:border-[#1D4ED8] dark:focus:border-[#60A5FA]"
-          >
-            {STYLE_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      {/* Speed, Pause, Breath Sliders */}
-      <div className="space-y-3.5 pb-5 border-b border-[#EAECF0] dark:border-[#222C3D]">
+      {/* Speed, Pitch, Pause Sliders */}
+      <div className={`space-y-3.5 ${backendAvailable ? "pb-5 border-b border-[#EAECF0] dark:border-[#222C3D]" : ""}`}>
         <div>
           <div className="flex items-center justify-between mb-0.5">
             <label
@@ -460,62 +472,66 @@ export function CharacterSidebar({
           />
         </div>
 
-        <div className={`space-y-3 transition-opacity ${isKokoro ? "opacity-55" : ""}`}>
-          <div>
-            <div className="flex items-center justify-between mb-0.5">
-              <label
-                htmlFor="char-breath"
-                className="text-xs font-semibold text-[#344054] dark:text-[#E2E8F0]"
-              >
-                自然换气与喘气感
-              </label>
-              <span className="text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA]">
-                {BREATH_LEVEL_LABELS[settings.breathLevel] ?? "自然换气"}
-              </span>
+        {backendAvailable && (
+          <div className={`space-y-3 transition-opacity ${isKokoro ? "opacity-55" : ""}`}>
+            <div>
+              <div className="flex items-center justify-between mb-0.5">
+                <label
+                  htmlFor="char-breath"
+                  className="text-xs font-semibold text-[#344054] dark:text-[#E2E8F0]"
+                >
+                  自然换气与喘气感
+                </label>
+                <span className="text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA]">
+                  {BREATH_LEVEL_LABELS[settings.breathLevel] ?? "自然换气"}
+                </span>
+              </div>
+              <input
+                id="char-breath"
+                type="range"
+                min={0}
+                max={3}
+                step={1}
+                value={settings.breathLevel}
+                onChange={(e) => patch({ breathLevel: Number(e.target.value) })}
+                className="studio-slider"
+              />
             </div>
-            <input
-              id="char-breath"
-              type="range"
-              min={0}
-              max={3}
-              step={1}
-              value={settings.breathLevel}
-              onChange={(e) => patch({ breathLevel: Number(e.target.value) })}
-              className="studio-slider"
-            />
+
+            <label className="flex items-start gap-2 cursor-pointer pt-0.5">
+              <input
+                type="checkbox"
+                checked={settings.autoBreath}
+                onChange={(e) => patch({ autoBreath: e.target.checked })}
+                className="mt-0.5 w-4 h-4 rounded border-[#D0D5DD] dark:border-[#475569] text-[#1D4ED8] focus:ring-[#1D4ED8]"
+              />
+              <span className="text-xs text-[#475467] dark:text-[#94A3B8] leading-relaxed">
+                句末自动补充轻微换气声（明显喘气及以上生效）
+              </span>
+            </label>
           </div>
+        )}
+      </div>
 
-          <label className="flex items-start gap-2 cursor-pointer pt-0.5">
-            <input
-              type="checkbox"
-              checked={settings.autoBreath}
-              onChange={(e) => patch({ autoBreath: e.target.checked })}
-              className="mt-0.5 w-4 h-4 rounded border-[#D0D5DD] dark:border-[#475569] text-[#1D4ED8] focus:ring-[#1D4ED8]"
-            />
-            <span className="text-xs text-[#475467] dark:text-[#94A3B8] leading-relaxed">
-              句末自动补充轻微换气声（明显喘气及以上生效）
-            </span>
+      {/* Custom Vocal Direction (backend TTS only) */}
+      {backendAvailable && (
+        <div className={`transition-opacity ${isKokoro ? "opacity-55" : ""}`}>
+          <label
+            htmlFor="char-direction"
+            className="block text-xs font-semibold text-[#344054] dark:text-[#E2E8F0] mb-1.5"
+          >
+            角色声音导演提示（选填）
           </label>
+          <textarea
+            id="char-direction"
+            rows={2}
+            value={settings.customDirection}
+            onChange={(e) => patch({ customDirection: e.target.value })}
+            placeholder="例如：略带疲惫、轻声贴麦、句尾压低带点冷幽默…"
+            className="w-full px-3 py-2 text-xs leading-relaxed rounded-lg border border-[#D0D5DD] dark:border-[#334155] bg-white dark:bg-[#0F172A] text-[#101828] dark:text-[#F1F5F9] placeholder:text-[#98A2B3] dark:placeholder:text-[#64748B] resize-none focus:outline-none focus:border-[#1D4ED8] dark:focus:border-[#60A5FA]"
+          />
         </div>
-      </div>
-
-      {/* Custom Vocal Direction */}
-      <div className={`transition-opacity ${isKokoro ? "opacity-55" : ""}`}>
-        <label
-          htmlFor="char-direction"
-          className="block text-xs font-semibold text-[#344054] dark:text-[#E2E8F0] mb-1.5"
-        >
-          角色声音导演提示（选填）
-        </label>
-        <textarea
-          id="char-direction"
-          rows={2}
-          value={settings.customDirection}
-          onChange={(e) => patch({ customDirection: e.target.value })}
-          placeholder="例如：略带疲惫、轻声贴麦、句尾压低带点冷幽默…"
-          className="w-full px-3 py-2 text-xs leading-relaxed rounded-lg border border-[#D0D5DD] dark:border-[#334155] bg-white dark:bg-[#0F172A] text-[#101828] dark:text-[#F1F5F9] placeholder:text-[#98A2B3] dark:placeholder:text-[#64748B] resize-none focus:outline-none focus:border-[#1D4ED8] dark:focus:border-[#60A5FA]"
-        />
-      </div>
+      )}
     </aside>
   );
 }

@@ -356,7 +356,7 @@ async function loadKokoroEngine(
     }
 
     throw new Error(
-      `开源模型在线加载失败，请确认网络可访问 Hugging Face 或切换「拟真声效」引擎。（${
+      `开源模型在线加载失败，请确认网络可访问 Hugging Face 后重试。（${
         lastError instanceof Error ? lastError.message : "未知错误"
       }）`
     );
@@ -381,7 +381,7 @@ async function runKokoroSynthesis(req: KokoroSynthesisRequest): Promise<KokoroSy
 
   if (speechCount === 0) {
     throw new Error(
-      "开源模型仅支持朗读文字台词，如需咳嗽、叹气、喘气等纯声效，请点击上方「无台词声效直出」或切换「拟真声效」引擎。"
+      "开源模型仅支持朗读文字台词，请先输入需要配音的汉字或英文句子。"
     );
   }
 
@@ -442,7 +442,7 @@ async function runKokoroSynthesis(req: KokoroSynthesisRequest): Promise<KokoroSy
 
   if (pass.maxPeak < 0.0005) {
     throw new Error(
-      "开源模型本次未输出有效声音波形，请重新点击生成，或尝试切换为「拟真声效」引擎。"
+      "开源模型本次未输出有效声音波形，请重新点击生成。"
     );
   }
 

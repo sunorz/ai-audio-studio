@@ -30,6 +30,7 @@ interface TimelineEditorProps {
   playbackRate: number;
   isExporting: boolean;
   canIncludeVideoAudio: boolean;
+  backendAvailable?: boolean;
   onTogglePlay: () => void;
   onRestart: () => void;
   onSeek: (timeSec: number) => void;
@@ -115,6 +116,7 @@ export function TimelineEditor({
   playbackRate,
   isExporting,
   canIncludeVideoAudio,
+  backendAvailable = false,
   onTogglePlay,
   onRestart,
   onSeek,
@@ -640,7 +642,9 @@ export function TimelineEditor({
 
                   {laneClips.length === 0 && (
                     <div className="h-full flex items-center px-3 text-[11px] text-[#CBD5E1] dark:text-[#475569] pointer-events-none">
-                      在下方输入台词或点击无台词声效直出到本轨
+                      {backendAvailable
+                        ? "在下方输入台词或点击无台词声效直出到本轨"
+                        : "在下方输入台词后点击生成即可入轨"}
                     </div>
                   )}
 

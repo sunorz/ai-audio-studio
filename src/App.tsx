@@ -100,6 +100,37 @@ function loadSavedPronunciations(): PronunciationRule[] {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("studio");
+  // Auto-detect whether the backend TTS service is running (AI Studio / full-stack host vs GitHub Pages)
+  const [backendAvailable, setBackendAvailable] = useState(false);
+
+  useEffect(() => {
+    const { hostname, protocol } = window.location;
+    if (protocol === "file:" || hostname.endsWith(".github.io")) {
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 2500);
+    fetch("/api/health", { signal: controller.signal })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const ct = res.headers.get("content-type") || "";
+        if (!ct.includes("application/json")) return;
+        const data = await res.json().catch(() => null);
+        if (data && data.ok === true && data.ttsAvailable === true) {
+          setBackendAvailable(true);
+        }
+      })
+      .catch(() => {
+        // Static hosting (no backend) — stay in pure browser zero-token mode silently
+      })
+      .finally(() => {
+        window.clearTimeout(timer);
+      });
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, []);
 
   // Multi-track character state
   const [tracks, setTracks] = useState<CharacterTrack[]>(INITIAL_TRACKS);
@@ -861,7 +892,7 @@ export default function App() {
     [activeSampleId, showNotice]
   );
 
-  // Core single-clip synthesizer (browser-online Kokoro by default, optional Gemini TTS for FX/dialects)
+  // Core single-clip synthesizer (auto-uses Kokoro in browser; enables Gemini TTS when backend is available)
   const synthesizeClipForTrack = useCallback(
     async (
       track: CharacterTrack,
@@ -871,12 +902,13 @@ export default function App() {
       replaceClipId?: string,
       onStatus?: (message: string) => void
     ): Promise<TimelineClip> => {
+      const useKokoro = !backendAvailable || track.settings.model === "kokoro-zh";
       let wavBlob: Blob;
-      let modelUsed: string = track.settings.model;
+      let modelUsed: string = useKokoro ? "kokoro-zh" : track.settings.model;
       let hasExplicitPauses = false;
       let segmentCount = 1;
 
-      if (track.settings.model === "kokoro-zh") {
+      if (useKokoro) {
         const result = await synthesizeWithKokoro({
           text,
           voice: track.settings.voice,
@@ -926,9 +958,7 @@ export default function App() {
           ? await response.json().catch(() => ({}))
           : {};
         if (response.status === 404 || response.status === 405 || !contentType.includes("application/json")) {
-          throw new Error(
-            "当前为静态网页环境（如 GitHub Pages），未启用后端配音服务。请将合成引擎切换为「开源免Token」在浏览器内直接生成。"
-          );
+          throw new Error("当前环境未启用后端配音服务，请使用「开源免Token」模式在浏览器内生成。");
         }
         if (!response.ok || !payload.audioBase64) {
           throw new Error(payload.error || "语音合成失败，请稍后重试。");
@@ -981,7 +1011,7 @@ export default function App() {
         hasExplicitPauses: newClip.hasExplicitPauses,
         voiceLabel: `${track.name} · ${baseVoiceLabel}`,
         dialectLabel,
-        settings: { ...track.settings },
+        settings: { ...track.settings, model: useKokoro ? "kokoro-zh" : track.settings.model },
       };
       setHistory((prev) => {
         const next = [record, ...prev].slice(0, 30);
@@ -992,7 +1022,7 @@ export default function App() {
 
       return newClip;
     },
-    [pronunciations]
+    [backendAvailable, pronunciations]
   );
 
   // Add clip onto active character track
@@ -1045,10 +1075,10 @@ export default function App() {
     }
   }, [activeTrack, anchorPinyins, playheadSec, scriptText, showNotice, stopTempAudio, stopTimelinePlayback, synthesizeClipForTrack]);
 
-  // One-click standalone wordless vocalization clip onto active character track
+  // One-click standalone wordless vocalization clip (only rendered/callable when backendAvailable is true)
   const handleGenerateStandaloneFx = useCallback(
     async (fx: NonVerbalFxPreset) => {
-      if (!activeTrack) return;
+      if (!activeTrack || !backendAvailable) return;
       stopTempAudio();
       stopTimelinePlayback();
       setErrorMsg(null);
@@ -1083,7 +1113,7 @@ export default function App() {
         setGeneratingStatus(null);
       }
     },
-    [activeTrack, playheadSec, showNotice, stopTempAudio, stopTimelinePlayback, synthesizeClipForTrack]
+    [activeTrack, backendAvailable, playheadSec, showNotice, stopTempAudio, stopTimelinePlayback, synthesizeClipForTrack]
   );
 
   // Batch multi-speaker dialogue split -> each character gets its own track!
@@ -1094,7 +1124,7 @@ export default function App() {
       .filter(Boolean);
 
     if (lines.length === 0) {
-      setErrorMsg("请按行输入对话台词，例如：\n林晨: 欢迎回来！\n小雨: |嗯| 今天聊聊多轨配音。");
+      setErrorMsg("请按行输入对话台词，例如：\n林晨: 欢迎回来！\n小雨: 今天聊聊多轨配音。");
       return;
     }
 
@@ -1317,7 +1347,8 @@ export default function App() {
     try {
       let blob: Blob;
       const preferKokoro =
-        activeTrack?.settings.model === "kokoro-zh" && persona.category !== "dialect";
+        !backendAvailable ||
+        ((activeTrack?.settings.model ?? "kokoro-zh") === "kokoro-zh" && persona.category !== "dialect");
 
       if (preferKokoro) {
         setGeneratingStatus(`正在使用开源免 Token 模型生成「${persona.name}」试听…`);
@@ -1348,11 +1379,6 @@ export default function App() {
         const payload = contentType.includes("application/json")
           ? await response.json().catch(() => ({}))
           : {};
-        if (response.status === 404 || response.status === 405 || !contentType.includes("application/json")) {
-          throw new Error(
-            "当前为静态网页环境（如 GitHub Pages），方言试听需要后端服务；普通话音色可在「开源免Token」模式下直接试听。"
-          );
-        }
         if (!response.ok || !payload.audioBase64) {
           throw new Error(payload.error || "试听生成失败。");
         }
@@ -1378,19 +1404,21 @@ export default function App() {
   const handleSelectPersona = (persona: VoicePersonaPreset) => {
     stopTempAudio();
     const nextModel =
-      persona.category === "dialect"
+      backendAvailable && persona.category === "dialect"
         ? "gemini-3.8-flash-tts"
-        : activeTrack?.settings.model ?? "kokoro-zh";
+        : backendAvailable
+        ? activeTrack?.settings.model ?? "kokoro-zh"
+        : "kokoro-zh";
     if (activeTrack) {
       handleUpdateTrackSettings(activeTrack.id, {
-        model: nextModel,
         ...persona.settings,
+        model: nextModel,
       });
     }
     setScriptText(persona.previewText);
     setActiveTab("studio");
     showNotice(
-      persona.category === "dialect"
+      backendAvailable && persona.category === "dialect"
         ? `已将方言音色「${persona.name}」应用到「${activeTrack?.name ?? ""}」并切换至拟真声效引擎`
         : `已将「${persona.name}」音色应用到当前角色「${activeTrack?.name ?? ""}」`
     );
@@ -1438,7 +1466,10 @@ export default function App() {
   const handleRestoreHistory = async (record: HistoryRecord) => {
     stopTempAudio();
     if (activeTrack) {
-      handleUpdateTrackSettings(activeTrack.id, { ...record.settings });
+      handleUpdateTrackSettings(activeTrack.id, {
+        ...record.settings,
+        model: backendAvailable ? record.settings.model : "kokoro-zh",
+      });
     }
     setScriptText(record.text);
     const blob = await getAudioBlob(record.id);
@@ -1840,6 +1871,7 @@ export default function App() {
               playbackRate={playbackRate}
               isExporting={isExporting}
               canIncludeVideoAudio={canIncludeVideoAudio}
+              backendAvailable={backendAvailable}
               onTogglePlay={handleTogglePlay}
               onRestart={handleRestart}
               onSeek={handleSeek}
@@ -1928,103 +1960,124 @@ export default function App() {
 
                   {/* Cue Insertion Toolbar */}
                   <div className="space-y-2.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs text-[#667085] dark:text-[#94A3B8] mr-1 whitespace-nowrap">
-                        插入停顿：
-                      </span>
-                      {pauseCues.map((cue) => (
-                        <button
-                          key={cue.id}
-                          type="button"
-                          onClick={() => insertCueAtCursor(cue.insertText)}
-                          className="px-2.5 py-1 rounded-md text-xs font-medium text-[#344054] dark:text-[#E2E8F0] bg-[#F2F4F7] dark:bg-[#1B2433] hover:bg-[#E4E7EC] dark:hover:bg-[#253147] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          {cue.label}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs text-[#667085] dark:text-[#94A3B8] mr-1 whitespace-nowrap">
-                        呼吸与情绪：
-                      </span>
-                      {breathCues.map((cue) => (
-                        <button
-                          key={cue.id}
-                          type="button"
-                          onClick={() => insertCueAtCursor(cue.insertText)}
-                          className="px-2.5 py-1 rounded-md text-xs font-medium text-[#1D4ED8] dark:text-[#93C5FD] bg-[#EFF6FF] dark:bg-[#1E3A8A]/35 hover:bg-[#DBEAFE] dark:hover:bg-[#1E3A8A]/55 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          {cue.label}
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={() => wrapSelectionWithTag("<pant>", "</pant>")}
-                        title="选中台词包裹为喘气说话片段，也可直接点击插入"
-                        className="px-2.5 py-1 rounded-md text-xs font-medium text-[#1D4ED8] dark:text-[#93C5FD] border border-[#BFDBFE] dark:border-[#1E40AF] bg-white dark:bg-[#0F172A] hover:bg-[#EFF6FF] dark:hover:bg-[#1E3A8A]/30 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        喘气说
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => wrapSelectionWithTag("<whisper>", "</whisper>")}
-                        title="选中台词包裹为悄悄话/耳语片段，也可直接点击插入"
-                        className="px-2.5 py-1 rounded-md text-xs font-medium text-[#1D4ED8] dark:text-[#93C5FD] border border-[#BFDBFE] dark:border-[#1E40AF] bg-white dark:bg-[#0F172A] hover:bg-[#EFF6FF] dark:hover:bg-[#1E3A8A]/30 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        悄悄话
-                      </button>
-                      <button
-                        type="button"
-                        onClick={wrapSelectionWithAnchor}
-                        title="选中文字后点击即可包裹为 {文字} 多音字锚点"
-                        className="px-2.5 py-1 rounded-md text-xs font-medium text-[#344054] dark:text-[#E2E8F0] border border-[#D0D5DD] dark:border-[#334155] bg-white dark:bg-[#0F172A] hover:bg-[#F9FAFB] dark:hover:bg-[#1B2433] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        锚点 {"{}"}
-                      </button>
-                    </div>
-
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-xs text-[#667085] dark:text-[#94A3B8] mr-1 whitespace-nowrap">
-                          插入声效：
+                          插入停顿：
                         </span>
-                        {vocalFxCues.map((cue) => (
+                        {pauseCues.map((cue) => (
                           <button
                             key={cue.id}
                             type="button"
                             onClick={() => insertCueAtCursor(cue.insertText)}
-                            title={`在台词光标处插入 ${cue.insertText.trim()}`}
-                            className="px-2.5 py-1 rounded-md text-xs font-medium text-[#9A3412] dark:text-[#FDBA74] bg-[#FFF7ED] dark:bg-[#7C2D12]/30 hover:bg-[#FFEDD5] dark:hover:bg-[#7C2D12]/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            className="px-2.5 py-1 rounded-md text-xs font-medium text-[#344054] dark:text-[#E2E8F0] bg-[#F2F4F7] dark:bg-[#1B2433] hover:bg-[#E4E7EC] dark:hover:bg-[#253147] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                           >
                             {cue.label}
                           </button>
                         ))}
+                        {!backendAvailable && (
+                          <button
+                            type="button"
+                            onClick={wrapSelectionWithAnchor}
+                            title="选中文字后点击即可包裹为 {文字} 多音字锚点"
+                            className="px-2.5 py-1 rounded-md text-xs font-medium text-[#344054] dark:text-[#E2E8F0] border border-[#D0D5DD] dark:border-[#334155] bg-white dark:bg-[#0F172A] hover:bg-[#F9FAFB] dark:hover:bg-[#1B2433] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            锚点 {"{}"}
+                          </button>
+                        )}
                       </div>
 
-                      <span className="font-mono text-xs tabular-nums text-[#667085] dark:text-[#94A3B8] whitespace-nowrap shrink-0">
-                        {scriptText.length} / 4000
-                      </span>
+                      {!backendAvailable && (
+                        <span className="font-mono text-xs tabular-nums text-[#667085] dark:text-[#94A3B8] whitespace-nowrap shrink-0">
+                          {scriptText.length} / 4000
+                        </span>
+                      )}
                     </div>
 
-                    {/* One-click standalone wordless vocalization bar */}
-                    <div className="pt-2.5 border-t border-dashed border-[#E4E7EC] dark:border-[#263042] flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs text-[#667085] dark:text-[#94A3B8] mr-1 whitespace-nowrap">
-                        无台词声效直出：
-                      </span>
-                      {NON_VERBAL_FX.map((fx) => (
-                        <button
-                          key={fx.id}
-                          type="button"
-                          disabled={isGenerating}
-                          onClick={() => handleGenerateStandaloneFx(fx)}
-                          title={`${fx.description}（直接生成纯声效片段放到当前角色音轨）`}
-                          className="px-2.5 py-1 rounded-md text-xs font-medium text-[#344054] dark:text-[#E2E8F0] border border-[#E4E7EC] dark:border-[#334155] bg-white dark:bg-[#0F172A] hover:border-[#93C5FD] dark:hover:border-[#3B82F6] hover:bg-[#EFF6FF] dark:hover:bg-[#1E3A8A]/30 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed"
-                        >
-                          + {fx.label}
-                        </button>
-                      ))}
-                    </div>
+                    {backendAvailable && (
+                      <>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs text-[#667085] dark:text-[#94A3B8] mr-1 whitespace-nowrap">
+                            呼吸与情绪：
+                          </span>
+                          {breathCues.map((cue) => (
+                            <button
+                              key={cue.id}
+                              type="button"
+                              onClick={() => insertCueAtCursor(cue.insertText)}
+                              className="px-2.5 py-1 rounded-md text-xs font-medium text-[#1D4ED8] dark:text-[#93C5FD] bg-[#EFF6FF] dark:bg-[#1E3A8A]/35 hover:bg-[#DBEAFE] dark:hover:bg-[#1E3A8A]/55 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              {cue.label}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() => wrapSelectionWithTag("<pant>", "</pant>")}
+                            title="选中台词包裹为喘气说话片段，也可直接点击插入"
+                            className="px-2.5 py-1 rounded-md text-xs font-medium text-[#1D4ED8] dark:text-[#93C5FD] border border-[#BFDBFE] dark:border-[#1E40AF] bg-white dark:bg-[#0F172A] hover:bg-[#EFF6FF] dark:hover:bg-[#1E3A8A]/30 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            喘气说
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => wrapSelectionWithTag("<whisper>", "</whisper>")}
+                            title="选中台词包裹为悄悄话/耳语片段，也可直接点击插入"
+                            className="px-2.5 py-1 rounded-md text-xs font-medium text-[#1D4ED8] dark:text-[#93C5FD] border border-[#BFDBFE] dark:border-[#1E40AF] bg-white dark:bg-[#0F172A] hover:bg-[#EFF6FF] dark:hover:bg-[#1E3A8A]/30 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            悄悄话
+                          </button>
+                          <button
+                            type="button"
+                            onClick={wrapSelectionWithAnchor}
+                            title="选中文字后点击即可包裹为 {文字} 多音字锚点"
+                            className="px-2.5 py-1 rounded-md text-xs font-medium text-[#344054] dark:text-[#E2E8F0] border border-[#D0D5DD] dark:border-[#334155] bg-white dark:bg-[#0F172A] hover:bg-[#F9FAFB] dark:hover:bg-[#1B2433] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            锚点 {"{}"}
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-xs text-[#667085] dark:text-[#94A3B8] mr-1 whitespace-nowrap">
+                              插入声效：
+                            </span>
+                            {vocalFxCues.map((cue) => (
+                              <button
+                                key={cue.id}
+                                type="button"
+                                onClick={() => insertCueAtCursor(cue.insertText)}
+                                title={`在台词光标处插入 ${cue.insertText.trim()}`}
+                                className="px-2.5 py-1 rounded-md text-xs font-medium text-[#9A3412] dark:text-[#FDBA74] bg-[#FFF7ED] dark:bg-[#7C2D12]/30 hover:bg-[#FFEDD5] dark:hover:bg-[#7C2D12]/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                {cue.label}
+                              </button>
+                            ))}
+                          </div>
+
+                          <span className="font-mono text-xs tabular-nums text-[#667085] dark:text-[#94A3B8] whitespace-nowrap shrink-0">
+                            {scriptText.length} / 4000
+                          </span>
+                        </div>
+
+                        <div className="pt-2.5 border-t border-dashed border-[#E4E7EC] dark:border-[#263042] flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs text-[#667085] dark:text-[#94A3B8] mr-1 whitespace-nowrap">
+                            无台词声效直出：
+                          </span>
+                          {NON_VERBAL_FX.map((fx) => (
+                            <button
+                              key={fx.id}
+                              type="button"
+                              disabled={isGenerating}
+                              onClick={() => handleGenerateStandaloneFx(fx)}
+                              title={`${fx.description}（直接生成纯声效片段放到当前角色音轨）`}
+                              className="px-2.5 py-1 rounded-md text-xs font-medium text-[#344054] dark:text-[#E2E8F0] border border-[#E4E7EC] dark:border-[#334155] bg-white dark:bg-[#0F172A] hover:border-[#93C5FD] dark:hover:border-[#3B82F6] hover:bg-[#EFF6FF] dark:hover:bg-[#1E3A8A]/30 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed"
+                            >
+                              + {fx.label}
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    )}
                   </div>
 
                   {/* Generate Actions */}
@@ -2069,6 +2122,7 @@ export default function App() {
                 <CharacterSidebar
                   tracks={tracks}
                   activeTrackId={activeTrackId}
+                  backendAvailable={backendAvailable}
                   onSelectTrack={setActiveTrackId}
                   onAddTrack={handleAddTrack}
                   onRenameTrack={handleRenameTrack}
@@ -2082,6 +2136,7 @@ export default function App() {
 
         {activeTab === "library" && (
           <VoiceLibraryView
+            backendAvailable={backendAvailable}
             onSelectPersona={handleSelectPersona}
             previewingId={previewingId}
             playingPreviewId={playingPreviewId}
