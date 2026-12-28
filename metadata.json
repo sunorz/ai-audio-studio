@@ -1,6 +1,6 @@
 {
-  "name": "空白网站",
-  "description": "一个干净的空白网页起点，随时准备开始构建内容。",
+  "name": "声韵工坊 · 中英配音工作台",
+  "description": "浏览器内免费中文配音：Kokoro 中文模型零 Token 合成，多角色时间线与读音修正，导出 WAV；自备后端可切换 Gemini TTS。",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
